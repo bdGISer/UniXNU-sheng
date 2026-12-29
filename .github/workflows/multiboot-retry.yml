@@ -33,6 +33,8 @@ jobs:
     timeout-minutes: 10
     env:
       GH_TOKEN: ${{ github.token }}
+      # ⭐ 关键：没有 checkout 步骤时，gh 需要靠这个才知道是哪个仓库
+      GH_REPO: ${{ github.repository }}
       REPO: ${{ github.repository }}
       WORKFLOW_FILE: multiboot.yml
       REF: main
@@ -104,7 +106,7 @@ jobs:
             runner="$MANUAL_RUNNER"
           fi
           sleep 30
-          gh workflow run "$WORKFLOW_FILE" --ref "$REF" \
+          gh workflow run "$WORKFLOW_FILE" --repo "$REPO" --ref "$REF" \
             -f runner="$runner" \
             -f os="$P_OS" \
             -f page_size="$P_PAGE_SIZE" \
