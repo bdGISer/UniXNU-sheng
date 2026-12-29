@@ -105,6 +105,16 @@ jobs:
           if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "${MANUAL_RUNNER:-}" ]; then
             runner="$MANUAL_RUNNER"
           fi
+
+          # 自愈：multiboot 若被禁用（GitHub 会返回 422），先自动启用它
+          state=$(gh api "repos/$REPO/actions/workflows/$WORKFLOW_FILE" --jq '.state')
+          echo "multiboot workflow state: $state"
+          if [ "$state" != "active" ]; then
+            echo "::warning::multiboot is '$state' -> enabling it before dispatch"
+            gh api --method PUT "repos/$REPO/actions/workflows/$WORKFLOW_FILE/enable" >/dev/null
+            sleep 5
+          fi
+
           sleep 30
           gh workflow run "$WORKFLOW_FILE" --repo "$REPO" --ref "$REF" \
             -f runner="$runner" \
