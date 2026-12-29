@@ -1,0 +1,117 @@
+name: multiboot auto-retry
+
+# 自动重试：multiboot 因为「拿不到 macOS runner」而失败时，自动重新触发它。
+# - 只在「一步构建代码都没跑」时重试；真实构建失败不会重试。
+# - 只监听 multiboot，不会自我循环。
+# - 有总次数上限、且不会在已有运行排队时重复触发。
+# ⚠️ 下面 P_* 参数必须与你在 multiboot 里手动填的保持一致。
+
+on:
+  workflow_run:
+    workflows: ["multiboot (HyperOS + macOS + ESP)"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "要请求的 runner"
+        type: choice
+        options: ["macos-26", "macos-15"]
+        default: "macos-26"
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: multiboot-auto-retry
+  cancel-in-progress: false
+
+jobs:
+  retry:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      WORKFLOW_FILE: multiboot.yml
+      REF: main
+      MAX_TOTAL_RUNS: "40"
+      EVENT_NAME: ${{ github.event_name }}
+      FAILED_RUN_ID: ${{ github.event.workflow_run.id }}
+      FAILED_BRANCH: ${{ github.event.workflow_run.head_branch }}
+      MANUAL_RUNNER: ${{ inputs.runner }}
+      # ↓↓↓ 必须与手动运行 multiboot 时填的参数一致 ↓↓↓
+      P_RUNNER: "macos-26"
+      P_OS: "macos"
+      P_PAGE_SIZE: "16k"
+      P_RAM: "8gb"
+      P_PART_LABEL: "unixnu"
+      P_DATA_GIB: "142"
+      P_MENU_TIMEOUT: "8"
+      P_ROOT_STORAGE: "true"
+      P_INIT_DATA: "true"
+    steps:
+      - name: Decide whether to retry
+        id: decide
+        run: |
+          set -euo pipefail
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "manual trigger -> dispatch"
+            echo "retry=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "$FAILED_BRANCH" != "main" ]; then
+            echo "failed run was on '$FAILED_BRANCH', not main -> skip"
+            echo "retry=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          active=$(gh api "repos/$REPO/actions/workflows/$WORKFLOW_FILE/runs?per_page=100" \
+            --jq '[.workflow_runs[] | select(.status=="queued" or .status=="in_progress" or .status=="waiting" or .status=="pending")] | length')
+          if [ "$active" -gt 0 ]; then
+            echo "another multiboot run is active ($active) -> skip"
+            echo "retry=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          total=$(gh api "repos/$REPO/actions/workflows/$WORKFLOW_FILE/runs?per_page=1" --jq '.total_count')
+          if [ "$total" -ge "$MAX_TOTAL_RUNS" ]; then
+            echo "cap reached: $total >= $MAX_TOTAL_RUNS -> stop"
+            echo "retry=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          steps_done=$(gh api "repos/$REPO/actions/runs/$FAILED_RUN_ID/jobs" \
+            --jq '[.jobs[]?.steps[]? | select(.status=="completed")] | length')
+          if [ "$steps_done" -gt 0 ]; then
+            echo "build actually ran ($steps_done completed steps) -> real failure, not retrying"
+            echo "retry=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "runner never acquired (0 completed steps) -> retry"
+          echo "retry=true" >> "$GITHUB_OUTPUT"
+
+      - name: Re-dispatch multiboot
+        if: steps.decide.outputs.retry == 'true'
+        run: |
+          set -euo pipefail
+          runner="$P_RUNNER"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "${MANUAL_RUNNER:-}" ]; then
+            runner="$MANUAL_RUNNER"
+          fi
+          sleep 30
+          gh workflow run "$WORKFLOW_FILE" --ref "$REF" \
+            -f runner="$runner" \
+            -f os="$P_OS" \
+            -f page_size="$P_PAGE_SIZE" \
+            -f ram="$P_RAM" \
+            -f macos_part_label="$P_PART_LABEL" \
+            -f data_size_gib="$P_DATA_GIB" \
+            -f menu_timeout="$P_MENU_TIMEOUT" \
+            -f build_root_storage="$P_ROOT_STORAGE" \
+            -f init_data="$P_INIT_DATA"
+          echo "dispatched multiboot (runner=$runner)"
