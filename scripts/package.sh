@@ -345,3 +345,11 @@ if [ -f "$WORK_DIR/boot/boot.img" ]; then
     run_unixnu "${IMG_ARGS[@]}"
   done
 fi
+
+# The original multiboot workflow consumes complete root hash tables after this
+# packaging step. The upstream repository ships the signed headers only.
+# Rebuild and verify tables only for the original requested macOS CI job.
+if [ "${GITHUB_ACTIONS:-}" = "true" ] && [ "${GITHUB_WORKFLOW:-}" = "multiboot (HyperOS + macOS + ESP)" ] && [ "$OS_ARG" = "macos-27" ]; then
+  (cd "$ROOT" && python3 "$DEVICE/scripts/prepare-multiboot-root-tables.py" \
+    --core "$ROOT" --device "$DEVICE" --work "$WORK_DIR" --event "$GITHUB_EVENT_PATH")
+fi
